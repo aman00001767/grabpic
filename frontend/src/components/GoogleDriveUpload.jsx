@@ -111,20 +111,20 @@ export default function GoogleDriveUpload({ eventId, onUploadSuccess, onCancel }
 
   const openPicker = (accessToken) => {
     try {
-      const imageFolderView = new window.google.picker.DocsView(window.google.picker.ViewId.DOCS_IMAGES)
+      // Photos only: with the drive.file scope we can read picked files but not
+      // the contents of a picked folder, so folders are browsable, not selectable.
+      const photosView = new window.google.picker.DocsView(window.google.picker.ViewId.DOCS_IMAGES)
+        .setMimeTypes('image/jpeg,image/png,image/webp')
         .setIncludeFolders(true)
-        .setSelectFolderEnabled(true);
-
-      const allFilesView = new window.google.picker.DocsView(window.google.picker.ViewId.DOCS)
-        .setIncludeFolders(true);
+        .setSelectFolderEnabled(false);
 
       const appId = GOOGLE_CLIENT_ID ? GOOGLE_CLIENT_ID.split('-')[0] : '';
       const origin = window.location.protocol + '//' + window.location.host;
 
       let builder = new window.google.picker.PickerBuilder()
         .enableFeature(window.google.picker.Feature.MULTISELECT_ENABLED)
-        .addView(imageFolderView)
-        .addView(allFilesView)
+        .addView(photosView)
+        .setTitle('Select event photos (Ctrl/Shift-click to select many)')
         .setOAuthToken(accessToken)
         .setOrigin(origin);
 
@@ -332,12 +332,15 @@ export default function GoogleDriveUpload({ eventId, onUploadSuccess, onCancel }
             onClick={handleOpenPicker}
             disabled={loading}
             className="btn-secondary w-full sm:w-auto flex items-center justify-center gap-2"
-            title={googleReady === 'blocked' ? 'Google scripts are blocked by an extension' : 'Browse your Google Drive files interactively'}
+            title={googleReady === 'blocked' ? 'Google scripts are blocked by an extension' : 'Pick individual photos from your Google Drive'}
           >
             <GoogleDriveIcon className="w-4 h-4" />
             <span>Browse Google Drive</span>
           </button>
         </div>
+        <p className="font-sans text-[11px] text-muted text-center">
+          Browse lets you pick individual photos. To import a whole folder, paste its share link above.
+        </p>
       </form>
     </div>
   );

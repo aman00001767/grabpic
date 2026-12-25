@@ -3,7 +3,10 @@
 // same-tab redirect can't be blocked the way a popup can.
 
 const GOOGLE_CLIENT_ID = import.meta.env.GOOGLE_CLIENT_ID || '';
-export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+// drive.file is a non-sensitive scope: the app can only read files the user
+// explicitly picks in the Google Picker, so the app can be published to any
+// Google user without restricted-scope verification.
+export const DRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
 export const DRIVE_CALLBACK_PATH = '/drive-callback';
 
 const PENDING_KEY = 'grabpic_drive_pending'; // { state, returnPath, eventId }

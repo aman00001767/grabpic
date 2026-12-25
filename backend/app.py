@@ -5,7 +5,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, JSONResponse
-from backend.db import init_db
+from backend.db import init_db, _get_pool
 from backend.routes.auth_routes import router as auth_router
 from backend.routes.events_routes import router as events_router
 from backend.routes.upload_routes import router as upload_router
@@ -56,9 +56,30 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 
 @app.get('/health')
-async def health():
-    """Lightweight keep-alive endpoint for uptime monitoring."""
-    return {'status': 'ok'}
+def health():
+    """Keep-alive endpoint for uptime monitoring.
+
+    Runs a trivial query so each check also counts as database activity
+    (keeps the Aiven service from idling). Returns 503 if the DB is unreachable
+    so the uptime monitor alerts you.
+    """
+    pool = None
+    conn = None
+    try:
+        pool = _get_pool()
+        conn = pool.getconn()
+        with conn.cursor() as cur:
+            cur.execute('SELECT 1')
+            cur.fetchone()
+        conn.rollback()
+        pool.putconn(conn)
+        return {'status': 'ok', 'db': 'ok'}
+    except Exception:
+        logger.exception('Health check: database unreachable')
+        if pool is not None and conn is not None:
+            # Drop the broken connection instead of returning it to the pool
+            pool.putconn(conn, close=True)
+        return JSONResponse(status_code=503, content={'status': 'degraded', 'db': 'unreachable'})
 
 # ---------- Serve built frontend in production (Docker) ----------
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'static')

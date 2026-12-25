@@ -1,17 +1,59 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { uploadFromDrive } from '../services/uploads';
 import LoadingSpinner from './LoadingSpinner';
 import GoogleDriveIcon from './GoogleDriveIcon';
+import {
+  DRIVE_SCOPE,
+  startDriveRedirect,
+  saveDriveToken,
+  getDriveToken,
+  clearPickerFlag,
+  hasPendingPickerFor,
+} from '../services/driveAuth';
 
 export { GoogleDriveIcon };
 const GOOGLE_CLIENT_ID = import.meta.env.GOOGLE_CLIENT_ID || '';
 const GOOGLE_API_KEY = import.meta.env.GOOGLE_API_KEY || '';
+
+const GSI_SRC = 'https://accounts.google.com/gsi/client';
+const GAPI_SRC = 'https://apis.google.com/js/api.js';
+const BLOCKED_MESSAGE =
+  'Google Drive could not load — an ad blocker or privacy extension is likely blocking Google scripts. ' +
+  'Pause it for this site (allow accounts.google.com, apis.google.com and docs.google.com) and reload, ' +
+  'or paste a Drive folder/photo link above instead.';
+
+// Load a script once; resolves when ready, rejects if blocked (e.g. by an ad blocker).
+const scriptPromises = {};
+function loadScript(src) {
+  if (scriptPromises[src]) return scriptPromises[src];
+  scriptPromises[src] = new Promise((resolve, reject) => {
+    const existing = document.querySelector(`script[src="${src}"]`);
+    const script = existing || document.createElement('script');
+    const isLoaded = () =>
+      (src === GSI_SRC && window.google?.accounts?.oauth2) || (src === GAPI_SRC && window.gapi);
+    if (isLoaded()) return resolve();
+    script.addEventListener('load', () => resolve());
+    script.addEventListener('error', () => {
+      delete scriptPromises[src];
+      reject(new Error(`Failed to load ${src}`));
+    });
+    if (!existing) {
+      script.src = src;
+      script.async = true;
+      document.head.appendChild(script);
+    }
+    // Some blockers neuter scripts without firing 'error'
+    setTimeout(() => (isLoaded() ? resolve() : reject(new Error(`Timed out loading ${src}`))), 10000);
+  });
+  return scriptPromises[src];
+}
 
 export default function GoogleDriveUpload({ eventId, onUploadSuccess, onCancel }) {
   const [driveUrl, setDriveUrl] = useState('');
   const [loading, setLoading] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [error, setError] = useState('');
+  const [googleReady, setGoogleReady] = useState('loading'); // loading | ready | blocked
 
   // Handle URL import (folder or file links)
   const handleImportUrl = async (e) => {
@@ -44,106 +86,146 @@ export default function GoogleDriveUpload({ eventId, onUploadSuccess, onCancel }
     }
   };
 
-  // Handle interactive Google Drive Picker (if OAuth token / client available)
+  // Load Google scripts ahead of time so the OAuth popup can open synchronously
+  // inside the click handler (popup blockers reject popups opened after an await).
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([loadScript(GSI_SRC), loadScript(GAPI_SRC)])
+      .then(() => new Promise((resolve, reject) => {
+        window.gapi.load('picker', { callback: resolve, onerror: reject, timeout: 10000, ontimeout: reject });
+      }))
+      .then(() => {
+        if (cancelled) return;
+        setGoogleReady('ready');
+        if (hasPendingPickerFor(eventId)) {
+          clearPickerFlag();
+          openPicker(getDriveToken().accessToken);
+        }
+      })
+      .catch((err) => {
+        console.error('Google Drive scripts failed to load', err);
+        if (!cancelled) setGoogleReady('blocked');
+      });
+    return () => { cancelled = true; };
+  }, []);
+
+  const openPicker = (accessToken) => {
+    try {
+      const imageFolderView = new window.google.picker.DocsView(window.google.picker.ViewId.DOCS_IMAGES)
+        .setIncludeFolders(true)
+        .setSelectFolderEnabled(true);
+
+      const allFilesView = new window.google.picker.DocsView(window.google.picker.ViewId.DOCS)
+        .setIncludeFolders(true);
+
+      const appId = GOOGLE_CLIENT_ID ? GOOGLE_CLIENT_ID.split('-')[0] : '';
+      const origin = window.location.protocol + '//' + window.location.host;
+
+      let builder = new window.google.picker.PickerBuilder()
+        .enableFeature(window.google.picker.Feature.MULTISELECT_ENABLED)
+        .addView(imageFolderView)
+        .addView(allFilesView)
+        .setOAuthToken(accessToken)
+        .setOrigin(origin);
+
+      if (appId) builder = builder.setAppId(appId);
+      if (GOOGLE_API_KEY) builder = builder.setDeveloperKey(GOOGLE_API_KEY);
+
+      const picker = builder
+        .setCallback(async (data) => {
+          if (data.action !== window.google.picker.Action.PICKED) return;
+          const fileIds = (data.docs || []).map((d) => d.id);
+          if (!fileIds.length) return;
+
+          setLoading(true);
+          setStatusMessage(`Importing ${fileIds.length} item(s) from your Google Drive...`);
+          try {
+            const res = await uploadFromDrive(eventId, {
+              file_ids: fileIds,
+              access_token: accessToken,
+            });
+            const count = res.count || res.uploaded?.length || 0;
+            setStatusMessage(`Imported ${count} photos!`);
+            onUploadSuccess?.(res);
+          } catch (err) {
+            setError(err?.response?.data?.detail || 'Failed to import selected files from Google Drive');
+          } finally {
+            setLoading(false);
+            setStatusMessage('');
+          }
+        })
+        .build();
+
+      picker.setVisible(true);
+    } catch (pErr) {
+      console.error(pErr);
+      setError(
+        'Google Picker could not load. Make sure "Google Picker API" is enabled in GCP and GOOGLE_API_KEY is set in .env. You can also paste your folder link above!'
+      );
+    }
+  };
+
+  // Handle interactive Google Drive Picker
   const handleOpenPicker = () => {
     setError('');
 
-    if (!window.google?.accounts?.oauth2) {
-      setError('Google Identity Services library is not loaded. Please refresh the page or use the Drive link option.');
+    if (!GOOGLE_CLIENT_ID) {
+      setError(
+        'Google Client ID is not configured (GOOGLE_CLIENT_ID). You can import directly by pasting your Google Drive folder or photo link above!'
+      );
       return;
     }
 
-    if (!GOOGLE_CLIENT_ID) {
-      setError(
-        'Google Client ID is not configured (GOOGLE_CLIENT_ID). You can import directly by pasting your Google Drive folder or photo link below!'
-      );
+    if (googleReady === 'loading') {
+      setError('Google Drive is still loading. Please try again in a moment.');
+      return;
+    }
+
+    if (googleReady === 'blocked' || !window.google?.picker) {
+      setError(BLOCKED_MESSAGE);
+      return;
+    }
+
+    // Reuse a token from earlier in this session (popup or redirect)
+    const cached = getDriveToken();
+    if (cached) {
+      openPicker(cached.accessToken);
+      return;
+    }
+
+    // Sign-in script blocked: a same-tab redirect still works
+    if (!window.google?.accounts?.oauth2) {
+      setStatusMessage('Redirecting to Google...');
+      startDriveRedirect(eventId);
       return;
     }
 
     try {
       const tokenClient = window.google.accounts.oauth2.initTokenClient({
         client_id: GOOGLE_CLIENT_ID,
-        scope: 'https://www.googleapis.com/auth/drive.readonly',
-        callback: async (tokenResponse) => {
+        scope: DRIVE_SCOPE,
+        callback: (tokenResponse) => {
           if (tokenResponse.error) {
             setError(`Google authorization error: ${tokenResponse.error}`);
             return;
           }
-
-          const accessToken = tokenResponse.access_token;
-          if (!window.gapi) {
-            setError('Google API client is not loaded. Please use the Drive link option.');
-            return;
+          saveDriveToken(tokenResponse.access_token, tokenResponse.expires_in, eventId);
+          openPicker(tokenResponse.access_token);
+        },
+        error_callback: (err) => {
+          if (err?.type === 'popup_failed_to_open') {
+            // Popup blocked (ad blocker / browser setting): fall back to a full-page redirect
+            startDriveRedirect(eventId);
+          } else if (err?.type !== 'popup_closed') {
+            setError('Google authorization failed. Please try again or paste a Drive link above.');
           }
-
-          window.gapi.load('picker', () => {
-            try {
-              const imageFolderView = new window.google.picker.DocsView(window.google.picker.ViewId.DOCS_IMAGES)
-                .setIncludeFolders(true)
-                .setSelectFolderEnabled(true);
-
-              const allFilesView = new window.google.picker.DocsView(window.google.picker.ViewId.DOCS)
-                .setIncludeFolders(true);
-
-              const appId = GOOGLE_CLIENT_ID ? GOOGLE_CLIENT_ID.split('-')[0] : '';
-              const origin = window.location.protocol + '//' + window.location.host;
-
-              let builder = new window.google.picker.PickerBuilder()
-                .enableFeature(window.google.picker.Feature.MULTISELECT_ENABLED)
-                .addView(imageFolderView)
-                .addView(allFilesView)
-                .setOAuthToken(accessToken)
-                .setOrigin(origin);
-
-              if (appId) {
-                builder = builder.setAppId(appId);
-              }
-              if (GOOGLE_API_KEY) {
-                builder = builder.setDeveloperKey(GOOGLE_API_KEY);
-              }
-
-              const picker = builder
-                .setCallback(async (data) => {
-                  if (data.action === window.google.picker.Action.PICKED) {
-                    const docs = data.docs || [];
-                    const fileIds = docs.map((d) => d.id);
-                    if (!fileIds.length) return;
-
-                    setLoading(true);
-                    setStatusMessage(`Importing ${fileIds.length} item(s) from your Google Drive...`);
-                    try {
-                      const res = await uploadFromDrive(eventId, {
-                        file_ids: fileIds,
-                        access_token: accessToken,
-                      });
-                      const count = res.count || res.uploaded?.length || 0;
-                      setStatusMessage(`Imported ${count} photos!`);
-                      onUploadSuccess?.(res);
-                    } catch (err) {
-                      setError(err?.response?.data?.detail || 'Failed to import selected files from Google Drive');
-                    } finally {
-                      setLoading(false);
-                      setStatusMessage('');
-                    }
-                  }
-                })
-                .build();
-
-              picker.setVisible(true);
-            } catch (pErr) {
-              console.error(pErr);
-              setError(
-                'Google Picker could not load. Make sure "Google Picker API" is enabled in GCP and GOOGLE_API_KEY is set in .env. You can also paste your folder link above!'
-              );
-            }
-          });
         },
       });
 
       tokenClient.requestAccessToken({ prompt: '' });
     } catch (err) {
       console.error(err);
-      setError('Could not initialize Google Drive Picker. Please use the link import option below.');
+      setError('Could not initialize Google Drive Picker. Please use the link import option above.');
     }
   };
 
@@ -250,7 +332,7 @@ export default function GoogleDriveUpload({ eventId, onUploadSuccess, onCancel }
             onClick={handleOpenPicker}
             disabled={loading}
             className="btn-secondary w-full sm:w-auto flex items-center justify-center gap-2"
-            title="Browse your Google Drive files interactively"
+            title={googleReady === 'blocked' ? 'Google scripts are blocked by an extension' : 'Browse your Google Drive files interactively'}
           >
             <GoogleDriveIcon className="w-4 h-4" />
             <span>Browse Google Drive</span>

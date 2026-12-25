@@ -1,0 +1,23 @@
+name: Keep DB alive
+
+on:
+  schedule:
+    # Every 6 hours (UTC). GitHub may delay scheduled runs by a few minutes.
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Run a trivial query against the database
+        env:
+          PGHOST: ${{ secrets.DB_HOST }}
+          PGPORT: ${{ secrets.DB_PORT }}
+          PGDATABASE: ${{ secrets.DB_NAME }}
+          PGUSER: ${{ secrets.DB_USER }}
+          PGPASSWORD: ${{ secrets.DB_PASSWORD }}
+          PGSSLMODE: require
+          PGCONNECT_TIMEOUT: '20'
+        run: psql -tAc "SELECT now();"

@@ -12,6 +12,7 @@ import GoogleDriveUpload, { GoogleDriveIcon } from '../components/GoogleDriveUpl
 import { useToast } from '../components/Toast.jsx';
 import { fetchEvent, fetchEventPhotos, createShareLink } from '../services/events';
 import { uploadEventPhotos, findMe } from '../services/uploads';
+import { hasPendingPickerFor } from '../services/driveAuth';
 
 export default function EventDetail() {
   const { id } = useParams();
@@ -23,14 +24,14 @@ export default function EventDetail() {
   const [loadingEvent, setLoadingEvent] = useState(true);
   const [loadingPhotos, setLoadingPhotos] = useState(true);
 
-  const [uploadSource, setUploadSource] = useState('local'); // 'local' | 'drive'
+  const [uploadSource, setUploadSource] = useState(() => (hasPendingPickerFor(id) ? 'drive' : 'local')); // 'local' | 'drive'
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
 
   const [searching, setSearching] = useState(false);
   const [matches, setMatches] = useState([]);
 
-  const [tab, setTab] = useState('gallery');
+  const [tab, setTab] = useState(() => (hasPendingPickerFor(id) ? 'upload' : 'gallery'));
   const [shareUrl, setShareUrl] = useState('');
   const [sharingLoading, setSharingLoading] = useState(false);
   const [showQR, setShowQR] = useState(false);

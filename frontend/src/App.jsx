@@ -6,6 +6,7 @@ import Dashboard from './pages/Dashboard.jsx';
 import EventCreate from './pages/EventCreate.jsx';
 import EventDetail from './pages/EventDetail.jsx';
 import GuestSearch from './pages/GuestSearch.jsx';
+import DriveCallback from './pages/DriveCallback.jsx';
 
 const isAuthed = () => Boolean(localStorage.getItem('token'));
 
@@ -19,6 +20,7 @@ export default function App() {
     <Routes>
       <Route path="/" element={<LandingPage />} />
       <Route path="/login" element={<LoginRegister />} />
+      <Route path="/drive-callback" element={<DriveCallback />} />
       <Route path="/dashboard" element={<Protected><Dashboard /></Protected>} />
       <Route path="/events/new" element={<Protected><EventCreate /></Protected>} />
       <Route path="/events/share/:token" element={<GuestSearch />} />
